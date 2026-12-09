@@ -136,3 +136,25 @@ export function temporalSmooth(maps, weight = 0.5) {
     return { w: m.w, h: m.h, data: out };
   });
 }
+
+/**
+ * The depth range a map (or several) actually uses, on the −1…+1 scale,
+ * ignoring the extreme `tail` fraction at each end so a few stray pixels do
+ * not count. Returns null when there is no map.
+ */
+export function mapRange(maps, tail = 0.002) {
+  const hist = new Float64Array(256);
+  let total = 0;
+  for (const m of [].concat(maps).filter(Boolean)) {
+    for (let i = 0; i < m.data.length; i++) hist[m.data[i]]++;
+    total += m.data.length;
+  }
+  if (!total) return null;
+  const cut = total * tail;
+  let lo = 0, hi = 255, acc = 0;
+  for (; lo < 255; lo++) { acc += hist[lo]; if (acc > cut) break; }
+  acc = 0;
+  for (; hi > 0; hi--) { acc += hist[hi]; if (acc > cut) break; }
+  const sv = (v) => (v / 255) * 2 - 1;
+  return { lo: sv(Math.min(lo, hi)), hi: sv(Math.max(lo, hi)) };
+}

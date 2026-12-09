@@ -149,7 +149,17 @@
         <p><code>max shift per frame = pitch × budget</code> px</p>
         <p>The budget is in lens widths per frame (0.1–3, default 1). Larger gives stronger 3D but more blur.</p>
       </div>
-      <h3>Frames for animation</h3>
+      <p>The budget is a blur limit: an object that shifts more than about one lens width from one frame to the next cannot be shown sharply by the lens, so it doubles or smears as you tilt.</p>
+      <h3>How far things float, in millimetres</h3>
+      <div class="formula">
+        <p><code>disparity p = shift per frame (mm) × frames between the eyes</code></p>
+        <p>What the two eyes see apart on the paper. One lens (0.339 mm at 75 LPI) × 2.25 = 0.76 mm.</p>
+      </div>
+      <div class="formula">
+        <p><code>in front: z = D × p ÷ (e + p)</code> &nbsp;·&nbsp; <code>behind: z = D × p ÷ (e − p)</code></p>
+        <p>D = viewing distance, e = eye separation. 400 × 0.76 ÷ (63 + 0.76) ≈ 4.8 mm in front; ≈ 4.9 mm behind.</p>
+      </div>
+      <p>Step 2 shows this as <em>Sharp depth</em>: how far something can float in front of or sink behind the card while staying within the budget. At 75 LPI, 720 ppi and 8 frames it is about ±5 mm, so the whole scene spans about 1 cm. Depth grows with the budget (with more blur) and with more frames between the eyes. The millimetres are what a viewer sees from the viewing distance in Step 2; from further away the same card looks deeper.</p>
       <p>Fewer frames make each one cleaner. With a 75 LPI lens, 3–4 frames is a good start: each strip is wide enough that ink spread and lens blur do not mix neighbouring frames. Use horizontal ridges so both eyes see the same frame.</p>
       <h3>Working resolution</h3>
       <p>Frames are stored at about 3 samples per lens across the ridges (the <em>samples per lens</em> setting, 1–8) and at full resolution, up to 720 ppi, along them. A 100 × 150 mm card at 720 ppi / 75 LPI has about 313 lenses across, so a frame is about 940 px wide instead of 3005 px. This saves memory; the print file is still full resolution.</p>
@@ -181,6 +191,9 @@
       <h3>3D animation from a video clip</h3>
       <p>With a clip from Step 4, turn on <strong>Depth per clip frame</strong>. Every extracted frame then gets its own depth map, so the depth follows the subject as it moves: as you turn the card, it both moves and stays in 3D. <strong>Estimate all frames with AI</strong> runs the depth model on each frame (a few seconds each). The AI judges each frame on its own, so depth can jump slightly from frame to frame; <strong>Smooth between frames</strong> blends each map with its neighbours to calm that. Pick a frame with <em>Clip frame shown</em> to check or paint its map, or tick <em>Brush all frames</em> to paint parts that do not move into every map at once. Frames without their own map use the single map.</p>
       <p class="help-note">Each frame is both a new moment and a new viewpoint, and your eyes see two neighbouring frames. Keep the motion between frames small, or the moving subject ghosts.</p>
+      <h3>Depth in millimetres</h3>
+      <p>Every layer has a <strong>Float</strong> field in mm next to its slider: + in front of the card, − behind. Type a value and the tool sets the layer's depth. If it needs more than the slider allows, the strength goes up and the other layers are adjusted so their millimetres stay the same. In depth-map mode, set how far the <strong>lightest</strong> part floats and where the <strong>darkest</strong> part sits; the tool works out the key plane and strength from the range your map actually uses.</p>
+      <p>To make the foreground stand out most, put the key plane in the middle (background behind the card, foreground in front), leave a jump in depth between them, and use <em>Fit strength to budget</em>. With the key plane at the background, the foreground only gets half the separation for the same blur.</p>
       <p>Check the result with the wiggle preview or the red/cyan anaglyph view.</p>
     </section>
 

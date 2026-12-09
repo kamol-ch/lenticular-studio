@@ -1,12 +1,18 @@
 import { h, row, tip, more, section, numberField, selectField, button, downloadJson, pickFiles, readJsonFile, toast, stat, fmt, warnings } from '../ui.js';
 import { lpiInUse, frameGeometry, orientationForEffect, printableMm, fitsOn, mmToPx } from '../core/geometry.js';
-import { computePlan, BUDGET_RANGE, SAMPLES_RANGE } from '../core/planner.js';
+import { computePlan, depthScale, BUDGET_RANGE, SAMPLES_RANGE } from '../core/planner.js';
 import { maxMotionMmPerFrame } from '../core/motion.js';
 import { SLICES, applySlice } from '../core/schema.js';
 import { paperLayout, drawCardOnPaper, drawRidges, createCardImage, drawLensWidget } from '../scene.js';
-import { frameSource } from '../compose.js';
+import { frameSource, perFrameDepth } from '../compose.js';
+import { mapRange } from '../core/depthmap.js';
 
-export function planFor(state) {
+/**
+ * The Step 2 plan for a state. With `assets`, depth-map warnings use the range
+ * the map actually covers instead of assuming full black to white.
+ */
+export function planFor(state, assets = null) {
+  const range = assets && state.depth.mode === 'ai' ? mapRange(perFrameDepth(state, assets) ? assets.clipDepthMaps : [assets.depthMap]) : null;
   const motionMm = state.animation.mode === 'simple' ? maxMotionMmPerFrame(state.animation.effects.filter((e) => e.enabled !== false), state.plan.frames) : 0;
   return computePlan({
     ppi: state.printer.ppi,
@@ -18,7 +24,7 @@ export function planFor(state) {
     ipdMm: state.plan.ipdMm,
     viewDistMm: state.plan.viewDistMm,
     budgetLensPerFrame: state.plan.budgetLensPerFrame,
-    depth: { ...state.depth, layers: state.layers },
+    depth: { ...state.depth, layers: state.layers, range },
     motionPxPerFrame: mmToPx(motionMm, state.printer.ppi),
   });
 }
@@ -159,7 +165,7 @@ export default {
 
     const refresh = () => {
       const st = s();
-      const p = planFor(st);
+      const p = planFor(st, store.assets);
       const g = frameGeometry(st);
       const r = p.frameRange;
       L = paperLayout(st);
@@ -181,7 +187,7 @@ export default {
         stat('Frames between eyes', fmt.n(p.framesBetweenEyes, 2)),
         stat('Viewing angle', `${fmt.n(p.viewingAngleDeg, 1)}°${p.angleKnown ? '' : ' (est.)'}`),
         stat('Depth budget / frame', `${fmt.n(p.maxShiftPxPerFrame, 1)} px`),
-        stat('Total depth', `${fmt.n((p.totalParallaxPx / st.printer.ppi) * 25.4, 2)} mm`),
+        stat('Sharp depth', (() => { const sc = depthScale({ lpi: lpiInUse(st.lens), budgetLensPerFrame: st.plan.budgetLensPerFrame, framesBetweenEyes: p.framesBetweenEyes, strength: 1, ipdMm: st.plan.ipdMm, viewDistMm: st.plan.viewDistMm }); return `+${fmt.n(sc.sharpFrontMm, 1)} / −${fmt.n(-sc.sharpBackMm, 1)} mm`; })()),
         stat('Strip per frame', `${fmt.n(p.stripPx, 2)} px`),
         stat('Lenses across', fmt.n(g.axis === 'x' ? p.lensCount.x : p.lensCount.y, 0)),
         stat('Working frame', `${g.fw} × ${g.fh}`),

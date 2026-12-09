@@ -16,15 +16,16 @@ export function eyeAngleDeg(ipdMm = 63, viewDistMm = 400) {
  * shift/frame = (depth − keyPlane) × strength × budget, so it stays inside the
  * budget while |depth − keyPlane| × strength ≤ 1.
  */
-export function depthUsage({ mode, keyPlane = 0, strength = 0, layers = [] }, budgetPx) {
+export function depthUsage({ mode, keyPlane = 0, strength = 0, layers = [], range = null }, budgetPx) {
   if (mode === 'none') return { pxPerFrame: 0, ratio: 0 };
   let maxAbs;
   if (mode === 'layers') {
     const ds = layers.filter((l) => l.visible !== false).map((l) => Math.abs((l.depth ?? 0) - keyPlane));
     maxAbs = ds.length ? Math.max(...ds) : 0;
   } else {
-    // AI depth map spans the full range −1…1.
-    maxAbs = Math.max(Math.abs(1 - keyPlane), Math.abs(-1 - keyPlane));
+    // Depth map: the range it actually uses if known, else the full −1…1.
+    const r = range || { lo: -1, hi: 1 };
+    maxAbs = Math.max(Math.abs(r.hi - keyPlane), Math.abs(r.lo - keyPlane));
   }
   const ratio = maxAbs * strength;
   return { pxPerFrame: ratio * budgetPx, ratio };
@@ -131,4 +132,73 @@ export function computePlan({
     depth: depthInfo,
     warnings,
   };
+}
+
+// ---------- perceived depth in millimetres ----------
+//
+// Neighbouring frames are neighbouring viewpoints. A point that shifts s mm per
+// frame is seen s × (frames between the eyes) mm apart by the two eyes: the
+// on-paper disparity p. From viewing distance D with eye separation e, it then
+// appears z mm in front of the card (crossed disparity) or behind it:
+//   in front: z = D·p / (e + p)      behind: z = D·p / (e − p)
+// Positive z / shift = toward the viewer (depth above the key plane).
+
+/** Perceived float (mm, + in front) of a point shifting `shiftMm` per frame. */
+export function floatMmFromShift(shiftMm, framesBetweenEyes, { ipdMm = 63, viewDistMm = 400 } = {}) {
+  const p = Math.abs(shiftMm) * framesBetweenEyes;
+  if (p === 0) return 0;
+  if (shiftMm > 0) return (viewDistMm * p) / (ipdMm + p);
+  if (p >= ipdMm) return -Infinity;
+  return -(viewDistMm * p) / (ipdMm - p);
+}
+
+/** Shift per frame (mm, + toward the viewer) that makes a point float `floatMm`. */
+export function shiftFromFloatMm(floatMm, framesBetweenEyes, { ipdMm = 63, viewDistMm = 400 } = {}) {
+  if (!floatMm || !(framesBetweenEyes > 0)) return 0;
+  const z = Math.abs(floatMm);
+  const p = floatMm > 0
+    ? (ipdMm * z) / Math.max(1e-6, viewDistMm - z)
+    : (ipdMm * z) / (viewDistMm + z);
+  return Math.sign(floatMm) * (p / framesBetweenEyes);
+}
+
+/** The depth budget (one lens width × budget) in mm of shift per frame. */
+export function budgetMmPerFrame(lpi, budgetLensPerFrame) {
+  return (25.4 / lpi) * budgetLensPerFrame;
+}
+
+/**
+ * Converter between depth values (−1…+1 scale, as used by layers, the depth
+ * map and the key plane) and perceived millimetres, for the current settings.
+ */
+export function depthScale({ lpi, budgetLensPerFrame, framesBetweenEyes, strength, keyPlane = 0, ipdMm = 63, viewDistMm = 400 }) {
+  const B = budgetMmPerFrame(lpi, budgetLensPerFrame);
+  const view = { ipdMm, viewDistMm };
+  return {
+    budgetMm: B,
+    /** Perceived float of a depth value. */
+    toMm: (d) => floatMmFromShift((d - keyPlane) * strength * B, framesBetweenEyes, view),
+    /** Depth value for a float in mm (unclamped; null if strength is 0). */
+    fromMm: (mm) => (strength > 0 ? keyPlane + shiftFromFloatMm(mm, framesBetweenEyes, view) / (strength * B) : null),
+    /** Sharp limit: the float of a point using exactly the whole budget. */
+    sharpFrontMm: floatMmFromShift(B, framesBetweenEyes, view),
+    sharpBackMm: floatMmFromShift(-B, framesBetweenEyes, view),
+  };
+}
+
+/**
+ * Key plane and strength that make depth `lo` float `backMm` and depth `hi`
+ * float `frontMm` (e.g. the darkest and lightest values in a depth map).
+ * Returns null if impossible (front not above back, or a flat range).
+ */
+export function solveKeyStrength({ lo = -1, hi = 1, frontMm, backMm, lpi, budgetLensPerFrame, framesBetweenEyes, ipdMm = 63, viewDistMm = 400 }) {
+  if (!(hi > lo) || !(frontMm > backMm)) return null;
+  const B = budgetMmPerFrame(lpi, budgetLensPerFrame);
+  const view = { ipdMm, viewDistMm };
+  const sf = shiftFromFloatMm(frontMm, framesBetweenEyes, view);
+  const sb = shiftFromFloatMm(backMm, framesBetweenEyes, view);
+  // (hi − key)·S·B = sf and (lo − key)·S·B = sb
+  const strength = (sf - sb) / ((hi - lo) * B);
+  const keyPlane = hi - sf / (strength * B);
+  return { strength, keyPlane };
 }

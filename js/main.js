@@ -232,7 +232,7 @@ document.getElementById('btn-ask').append(button('Ask AI', () => {
   const step = STEPS[current - 1];
   const state = store.state;
   let plan = null;
-  try { plan = planFor(state); } catch { /* incomplete state: settings only */ }
+  try { plan = planFor(state, store.assets); } catch { /* incomplete state: settings only */ }
   const shown = [...document.querySelectorAll('#inspector .warnings li, #main .warnings li')].map((li) => li.textContent);
   openAskAI({ step: { id: step.id, title: step.title }, state, plan, helpUrl: helpPageUrl(HELP_URL), warnings: [...shown, ...(plan?.warnings || []).map((w) => w.text)] });
 }, { kind: 'ghost', title: 'Ask an AI assistant about this step, with your settings' }));
