@@ -347,3 +347,8 @@ body.editing { overflow: hidden; }
 .help-fig { margin: 14px 0 18px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px 10px; }
 .help-fig .help-fig-svg { max-width: 520px; margin: 0 auto; }
 .help-fig figcaption { color: var(--muted); font-size: .86rem; margin-top: 6px; text-align: center; }
+
+/* ---------- Depth in mm (Step 5) ---------- */
+.layer-depth { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 10px; align-items: end; }
+.layer-depth .field { margin-bottom: 10px; }
+.depth-mm h4 { margin-top: 12px; }

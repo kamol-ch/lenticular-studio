@@ -1,6 +1,7 @@
-import { h, row, hint, tip, more, section, slider, button, radios, selectField, checkbox, downloadBlob, pickFiles, toast, clear, progress, warnings } from '../ui.js';
-import { bleedBoxPx } from '../core/geometry.js';
-import { applyBrush, createDepthMap, edgeCleanup, temporalSmooth } from '../core/depthmap.js';
+import { h, row, hint, tip, more, section, slider, button, radios, selectField, checkbox, numberField, downloadBlob, pickFiles, toast, clear, progress, warnings } from '../ui.js';
+import { bleedBoxPx, lpiInUse } from '../core/geometry.js';
+import { depthScale, solveKeyStrength } from '../core/planner.js';
+import { applyBrush, createDepthMap, edgeCleanup, temporalSmooth, mapRange } from '../core/depthmap.js';
 import { makeCanvas, ctx2d, canvasToBlob, depthMapToCanvas, depthMapFromBlob, imageDataOf } from '../canvas.js';
 import { renderBase, frameSource, perFrameDepth } from '../compose.js';
 import { estimateDepth, depthFromLayers } from '../depth-tools.js';
@@ -37,6 +38,19 @@ export default {
     let brushAll = false, smoothTime = true;
     const perFrame = () => perFrameDepth(s(), store.assets);
     const curMap = () => (perFrame() ? store.assets.clipDepthMaps[editIdx] || null : store.assets.depthMap);
+
+    // ---------- millimetres ----------
+    /** Converter between depth values and perceived mm for the current settings. */
+    const scale = () => {
+      const st = s();
+      return depthScale({
+        lpi: lpiInUse(st.lens), budgetLensPerFrame: st.plan.budgetLensPerFrame, framesBetweenEyes: planFor(st).framesBetweenEyes,
+        strength: st.depth.strength, keyPlane: st.depth.keyPlane, ipdMm: st.plan.ipdMm, viewDistMm: st.plan.viewDistMm,
+      });
+    };
+    const fmtMm = (v) => (!Number.isFinite(v) ? 'too far' : `${v > 0.05 ? '+' : v < -0.05 ? '−' : ''}${Math.abs(v).toFixed(1)} mm`);
+    /** The −1…+1 range the depth map(s) actually use. */
+    const usedRange = () => mapRange(perFrame() ? store.assets.clipDepthMaps : [store.assets.depthMap]);
 
     // ---------- cached pictures ----------
     const memo = (make) => { let key = null, val = null; return () => { const k = `${store.inputSig()}|${perFrame() ? editIdx : ''}`; if (k !== key) { val = make(); key = k; } return val; }; };
@@ -207,7 +221,7 @@ export default {
     // ---------- inspector ----------
     const usage = h('div', { style: { marginTop: '8px' } });
     const refreshUsage = () => {
-      const p = planFor(s());
+      const p = planFor(s(), store.assets);
       const ws = [];
       if (s().depth.mode !== 'none') {
         ws.push({ level: 'info', text: `Largest shift per frame: ${(p.depth?.pxPerFrame || 0).toFixed(1)} px of a ${p.maxShiftPxPerFrame.toFixed(1)} px budget · ${p.framesBetweenEyes.toFixed(2)} frames between the eyes.` });
@@ -236,7 +250,7 @@ export default {
       const st = s();
       const maxAbs = st.depth.mode === 'layers'
         ? Math.max(0, ...st.layers.filter((l) => l.visible).map((l) => Math.abs(l.depth - st.depth.keyPlane)))
-        : Math.max(Math.abs(1 - st.depth.keyPlane), Math.abs(-1 - st.depth.keyPlane));
+        : (() => { const r = usedRange() || { lo: -1, hi: 1 }; return Math.max(Math.abs(r.hi - st.depth.keyPlane), Math.abs(r.lo - st.depth.keyPlane)); })();
       if (!maxAbs) return;
       const v = Math.min(2, +(1 / maxAbs).toFixed(2));
       store.update((x) => { x.depth.strength = v; });
@@ -248,12 +262,14 @@ export default {
       clear(layersBox);
       if (!s().layers.length) { layersBox.append(hint('No layers. Add them in Step 3.')); return; }
       [...s().layers].reverse().forEach((l) => {
-        layersBox.append(slider({
+        const mmField = numberField({ label: 'Float', unit: 'mm', value: +scale().toMm(l.depth).toFixed(1), step: 0.5, onChange: (v) => { if (v != null) setLayerMm(l.id, v); } });
+        const sl = slider({
           label: l.name, value: l.depth, min: -1, max: 1, step: 0.05,
           format: (v) => (v < 0 ? `${v.toFixed(2)} far` : v > 0 ? `+${v.toFixed(2)} near` : '0'),
-          onInput: (v) => { l.depth = v; stage.invalidate(); },
+          onInput: (v) => { l.depth = v; mmField.querySelector('input').value = scale().toMm(v).toFixed(1); stage.invalidate(); },
           onChange: (v) => store.update((st) => { st.layers.find((x) => x.id === l.id).depth = v; }),
-        }));
+        });
+        layersBox.append(h('div', { class: 'layer-depth' }, sl, mmField));
       });
     };
 
@@ -287,6 +303,68 @@ export default {
       setView('overlay');
       toast(`Depth maps ready for all ${count} clip frames.`);
     };
+    /**
+     * Make one layer float `mmVal`. If that needs more than the −1…+1 slider
+     * allows, raise the strength and rescale the other layers so their mm stay put.
+     */
+    const setLayerMm = (id, mmVal) => {
+      const st = s(), key = st.depth.keyPlane, d = scale().fromMm(mmVal);
+      if (d == null) throw new Error('Strength is 0: raise it first.');
+      if (d >= -1 && d <= 1) {
+        store.update((x) => { x.layers.find((L) => L.id === id).depth = +d.toFixed(3); });
+      } else {
+        const need = (d - key) * st.depth.strength;          // required (depth − key) × strength
+        const room = need > 0 ? 1 - key : -1 - key;           // how far the slider can go from the key plane
+        if (Math.abs(room) < 1e-6) throw new Error('The key plane is at the end of the range: move it toward the middle first.');
+        let ns = need / room;
+        const capped = ns > 2;
+        if (capped) ns = 2;
+        const ratio = st.depth.strength / ns;
+        store.update((x) => {
+          x.layers.forEach((L) => { if (L.id !== id) L.depth = +(key + (L.depth - key) * ratio).toFixed(3); });
+          x.layers.find((L) => L.id === id).depth = +Math.max(-1, Math.min(1, key + need / ns)).toFixed(3);
+          x.depth.strength = +ns.toFixed(3);
+        });
+        strength.set(s().depth.strength);
+        toast(capped ? `Strength is at its maximum (2): ${fmtMm(scale().toMm(s().layers.find((L) => L.id === id).depth))} is as far as this layer goes. Raise the depth budget in Step 2 for more.`
+          : `Strength raised to ${ns.toFixed(2)} so the layer floats ${fmtMm(mmVal)}; the other layers keep their mm.`);
+      }
+      renderLayers();
+    };
+
+    // Depth-map mode: say how far the lightest and darkest parts float, in mm.
+    const mmBox = h('div', { class: 'depth-mm' });
+    const renderMm = () => {
+      clear(mmBox);
+      const st = s(), sc = scale();
+      const sharp = `Sharp range at depth budget ${st.plan.budgetLensPerFrame}: ${fmtMm(sc.sharpFrontMm)} in front, ${fmtMm(sc.sharpBackMm)} behind the card, seen from ${st.plan.viewDistMm / 10} cm.`;
+      if (st.depth.mode === 'layers') {
+        const ds = st.layers.filter((l) => l.visible).map((l) => sc.toMm(l.depth));
+        mmBox.append(hint(ds.length ? `Layers float from ${fmtMm(Math.min(...ds))} to ${fmtMm(Math.max(...ds))}. ${sharp}` : sharp));
+        return;
+      }
+      if (st.depth.mode !== 'ai') return;
+      const r = usedRange();
+      if (!r) { mmBox.append(hint(sharp)); return; }
+      let front = +sc.toMm(r.hi).toFixed(1), back = +sc.toMm(r.lo).toFixed(1);
+      const apply = () => {
+        const p = planFor(s());
+        const res = solveKeyStrength({ lo: r.lo, hi: r.hi, frontMm: front, backMm: back, lpi: lpiInUse(st.lens), budgetLensPerFrame: st.plan.budgetLensPerFrame, framesBetweenEyes: p.framesBetweenEyes, ipdMm: st.plan.ipdMm, viewDistMm: st.plan.viewDistMm });
+        if (!res) throw new Error('The lightest part must float in front of the darkest.');
+        if (res.strength > 2) toast('That needs a strength above 2: set to 2. Raise the depth budget in Step 2 for more depth.');
+        const ns = Math.min(2, res.strength);
+        const nk = Math.max(-1, Math.min(1, res.keyPlane));
+        store.update((x) => { x.depth.strength = +ns.toFixed(3); x.depth.keyPlane = +nk.toFixed(3); });
+        strength.set(s().depth.strength); keyPlane.set(s().depth.keyPlane);
+      };
+      mmBox.append(
+        h('h4', {}, 'Depth in millimetres'),
+        row(
+          numberField({ label: 'Lightest floats', unit: 'mm', value: front, step: 0.5, onChange: (v) => { if (v != null) { front = v; apply(); } } }),
+          numberField({ label: 'Darkest sits at', unit: 'mm', value: back, step: 0.5, onChange: (v) => { if (v != null) { back = v; apply(); } } })),
+        hint(`+ is in front of the card, − behind it. This sets the key plane and strength for you. ${sharp}`));
+    };
+
     let dil = 2, blr = 2;
     const layersSec = section('Layer depths', layersBox,
       h('div', { class: 'btn-row' }, button('Spread evenly (back → front)', () => {
@@ -356,7 +434,7 @@ export default {
         store.touchAssets();
       }, { kind: 'small' })),
       more('Grows near regions slightly, then smooths, so foreground edges carry their own halo instead of tearing.'));
-    const settingsSec = section('Depth settings', keyPlane, strength, h('div', { class: 'btn-row' }, fitBudget), usage);
+    const settingsSec = section('Depth settings', keyPlane, strength, h('div', { class: 'btn-row' }, fitBudget), mmBox, usage);
 
     const showSections = () => {
       const m = s().depth.mode;
@@ -373,13 +451,15 @@ export default {
       }), hint('Layers: each layer gets a depth. Depth map: for a flat painting, or one map per frame of a video clip.')),
       settingsSec, layersSec, mapSec,
     );
-    showSections(); renderLayers(); refreshUsage(); refreshTools();
+    showSections(); renderLayers(); renderMm(); refreshUsage(); refreshTools();
     ts.refresh();
 
     let timer = 0;
     const refresh = () => {
       L = paperLayout(s());
       if (!clipBox.contains(document.activeElement)) renderClipBox();
+      if (!mmBox.contains(document.activeElement)) renderMm();
+      if (!layersBox.contains(document.activeElement)) renderLayers();
       refreshUsage(); refreshTools();
       stage.invalidate();
       clearTimeout(timer);
